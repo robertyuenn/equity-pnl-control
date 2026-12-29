@@ -1,0 +1,16 @@
+# private planning files and real data never go to git
+private/
+data/private/
+.env
+.venv/
+__pycache__/
+.DS_Store
+
+# tool caches and local app secrets
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+.streamlit/secrets.toml
+
+# created by run_demo.py and run_measure.py
+output/

@@ -1,0 +1,8 @@
+# Direct dependencies, pinned. The full list with sub-dependencies is in requirements.txt.
+numpy==2.6.0
+pandas==3.1.2
+scipy==1.18.1
+openpyxl==3.1.5
+pytest==9.2.0
+hypothesis==6.179.0
+ruff==0.17.8
