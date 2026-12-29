@@ -72,6 +72,7 @@ def explain_days(records: Records, control: Records, shared: Shared) -> pd.DataF
     For the control side pass the control records twice. "revalued" is the P&L that this side's own
     data support. "total" is the P&L this side reports; for control the two are the same.
     """
+    _stop_on_unknown(records, shared)
     opening_marks, closing_marks = Marks(control, shared), Marks(records, shared)
     positions = _lookup(records.positions, "instrument_id", "quantity")
     dividends = _lookup(records.dividends, "instrument_id", "per_share")
@@ -122,6 +123,19 @@ def explain_days(records: Records, control: Records, shared: Shared) -> pd.DataF
                 }
             )
     return pd.DataFrame(rows)
+
+
+def _stop_on_unknown(records, shared):
+    """A row for an unknown instrument or date would otherwise vanish from the P&L unnoticed."""
+    known_dates = sorted(shared.rates["date"])[1:]  # the first day only gives opening marks
+    for name in ("positions", "trades", "dividends", "reported"):
+        table = getattr(records, name)
+        unknown = ~table["instrument_id"].isin(shared.instruments["instrument_id"])
+        unknown |= ~table["date"].isin(known_dates)
+        if unknown.any():
+            raise PnlError(
+                f"{name} has an unknown instrument or date: {table[unknown].iloc[0].to_dict()}"
+            )
 
 
 def _lookup(table, item, value):

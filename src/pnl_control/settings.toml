@@ -1,0 +1,47 @@
+# Every threshold the checks use. All are PROPOSED and not yet confirmed (see DECISIONS.md).
+# A difference must be larger than the threshold to be reported.
+
+[trade_price_hkd]
+value = 0.01
+unit = "HKD per unit"
+reason = "The desk rounds trade prices to 2 decimals, so up to half a cent is only rounding."
+
+[trade_price_share]
+value = 0.0005
+unit = "share of control price"
+reason = "0.05%. On a HKD 100 share this is 5 cents. The larger of the two price limits applies."
+
+[close_share]
+value = 0.005
+unit = "share of control price"
+reason = "0.5%. The desk may take a last price a few ticks from the official close."
+
+[stale_close_share]
+value = 0.001
+unit = "share of control price"
+reason = "0.1%. Lower than close_share: an unchanged price while the market moved is extra evidence."
+
+[vol_points]
+value = 1.0
+unit = "vol points"
+reason = "Two honest vol estimates differ by about 0.3 points here, so 1 point is rarely chance."
+
+[unexplained_hkd]
+value = 5000
+unit = "HKD per line per day"
+reason = "Smaller amounts are normal, because Greeks are only an approximation."
+
+[unexplained_share]
+value = 0.10
+unit = "share of the sizes of all components"
+reason = "10%. A big market move leaves a bigger honest remainder. Both limits must be passed."
+
+[severity_medium_hkd]
+value = 10000
+unit = "HKD"
+reason = "Size of the P&L effect from which a break is Medium."
+
+[severity_high_hkd]
+value = 50000
+unit = "HKD"
+reason = "Size of the P&L effect from which a break is High."
