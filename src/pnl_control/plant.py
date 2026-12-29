@@ -1,150 +1,225 @@
 """Plants one error of each of the ten types in the desk's records, and writes the answer key.
 
 Only the measurement and the tests may read the answer key. checks.py must never import this.
-Error sizes are drawn at random and some are deliberately too small to be found.
+Most errors stay for several days: they run until the desk corrects them, or to the end of the
+month. Error sizes are drawn at random and some are deliberately too small to be found.
 """
-
-from dataclasses import replace
 
 import numpy as np
 import pandas as pd
 
-from pnl_control.demo import make_control, make_front_office, report_pnl, tick_size, to_tick
+from pnl_control.book import Records, accounts
+from pnl_control.demo import (
+    DATES,
+    make_control,
+    make_front_office,
+    report_pnl,
+    settle_and_count,
+    tick_size,
+    to_tick,
+)
 from pnl_control.pnl import OPTION_KINDS
 
-KEY_COLUMNS = ["check", "date", "item", "underlying", "detail"]
+KEY_COLUMNS = ["check", "item", "instrument_id", "start", "fixed", "detail", "hkd"]
 
 
 def make_demo(seed: int, errors: bool = True):
-    """Return shared facts, control records, front-office records and the answer key."""
+    """Return shared facts, control records, front-office records and the answer key.
+
+    In the key, "fixed" is the day of the correction (empty if never) and "hkd" is the largest
+    amount by which the error moved the desk's total value or, for check 10, its reported P&L.
+    """
     shared, control = make_control(seed)
-    desk, key = make_front_office(seed, control), pd.DataFrame(columns=KEY_COLUMNS)
-    if errors:
-        desk, key = _plant(np.random.default_rng([seed, 3]), desk, control, shared)
-    else:
-        desk = report_pnl(desk, control, shared)
-    return shared, control, desk, key
+    desk = make_front_office(seed, control)
+    if not errors:
+        return shared, control, report_pnl(desk, shared), pd.DataFrame(columns=KEY_COLUMNS)
+
+    planter = _Planter(np.random.default_rng([seed, 3]), shared, control, desk)
+    for step in (planter.trades, planter.stale_close, planter.wrong_close, planter.wrong_vol,
+                 planter.missed_dividend, planter.expired_option):  # fmt: skip
+        step()
+    desk = report_pnl(planter.records(), shared)
+    planter.unsupported_pnl(desk)
+    return shared, control, desk, pd.DataFrame(planter.key, columns=KEY_COLUMNS)
 
 
-def _size(rng, low, high):
-    """A random size between low and high, small ones more often, with a random sign."""
-    return float(np.exp(rng.uniform(np.log(low), np.log(high))) * rng.choice([-1, 1]))
+class _Planter:
+    def __init__(self, rng, shared, control, desk):
+        self.rng, self.shared, self.control = rng, shared, control
+        new = desk.trades["action"] == "NEW"
+        self.ledger = desk.trades[new].reset_index(drop=True)
+        self.closes, self.vols, self.dividends = (
+            desk.closes.copy(),
+            desk.vols.copy(),
+            desk.dividends,
+        )
+        self.empty_report, self.settle_from, self.key = desk.reported, {}, []
+        first = control.positions[control.positions["date"] == DATES[0]]
+        self.start = dict(zip(first["instrument_id"], first["quantity"], strict=True))
+        self.total = self._total()
 
+    def records(self) -> Records:
+        trades, positions = settle_and_count(
+            self.start, self.ledger, self.shared, self.control.closes, self.settle_from
+        )
+        return Records(positions, trades, self.closes, self.vols, self.dividends, self.empty_report)
 
-def _plant(rng, desk, control, shared):
-    key = []
-    underlying = shared.instruments.set_index("instrument_id")["underlying"]
+    def _total(self):
+        table = accounts(self.records(), self.shared)
+        return table["value"] + table["cash"]
 
-    def note(check, date, item, instrument, detail):
-        key.append((check, date, item, underlying[instrument], detail))
+    def note(self, check, item, instrument, start, fixed, detail):
+        """Write the answer key. The HKD size is measured by comparing with the book before."""
+        before, self.total = self.total, self._total()
+        hkd = (self.total - before).abs().max()
+        self.key.append((check, item, instrument, start, fixed, detail, hkd))
 
-    trades = _plant_trade_errors(rng, desk.trades, note)
-    closes = _plant_close_errors(rng, desk.closes, note)
+    def size(self, low, high):
+        """A random size between low and high, small ones more often, with a random sign."""
+        size = np.exp(self.rng.uniform(np.log(low), np.log(high)))
+        return float(size * self.rng.choice([-1, 1]))
 
-    # 7. vol typed wrongly for one option
-    vols = desk.vols.copy()
-    row = rng.choice(vols.index[vols["date"] > vols["date"].min()])
-    points, old = _size(rng, 0.5, 15), vols.at[row, "vol"]
-    vols.at[row, "vol"] = round(max(old + points / 100, 0.02), 4)
-    note(7, vols.at[row, "date"], vols.at[row, "instrument_id"], vols.at[row, "instrument_id"],
-         f"vol {old:.4f} entered as {vols.at[row, 'vol']:.4f}")  # fmt: skip
+    def fix_after(self, start, days=(1, 2, 3, 5, 99)):
+        """The business day on which the desk corrects the error, or None if it never does."""
+        day = DATES.get_loc(start) + int(self.rng.choice(days))
+        return DATES[day] if day < len(DATES) else None
 
-    # 8. the desk forgets the dividend
-    for d in desk.dividends.itertuples():
-        note(8, d.date, d.instrument_id, d.instrument_id, "dividend left out")
+    def book(self, trade, **changes):
+        """Append one booking to the desk's ledger."""
+        self.ledger = pd.concat([self.ledger, pd.DataFrame([trade | changes])], ignore_index=True)
 
-    # 9. an option that expired at the previous close is still in the opening position
-    expired = _expired_positions(control, shared)
-    pick = expired.iloc[rng.integers(len(expired))]
-    positions = pd.concat([desk.positions, pick.to_frame().T.astype(desk.positions.dtypes)])
-    note(9, pick["date"], pick["instrument_id"], pick["instrument_id"], "still in the book")
+    def cancel(self, trade, day):
+        self.book(trade, booked=day, action="CANCEL", quantity=-trade["quantity"],
+                  fee=-trade["fee"])  # fmt: skip
 
-    desk = replace(
-        desk, trades=trades, closes=closes, vols=vols, positions=positions.reset_index(drop=True),
-        dividends=desk.dividends.iloc[:0],
-    )  # fmt: skip
-    desk = report_pnl(desk, control, shared)
+    def trades(self):
+        """Checks 1 to 4, on four different trades."""
+        rows = self.rng.choice(len(self.ledger), 4, replace=False)
+        one_sided, doubled, quantity, price = (self.ledger.loc[i].to_dict() for i in rows)
 
-    # 10. a manual amount added to the reported P&L, which the desk's own data do not support
-    reported = desk.reported.copy()
-    row, amount = rng.choice(reported.index), round(_size(rng, 2_000, 200_000), 2)
-    reported.at[row, "pnl"] = round(reported.at[row, "pnl"] + amount, 2)
-    name = reported.at[row, "instrument_id"]
-    note(10, reported.at[row, "date"], name, name, f"HKD {amount:,.2f} added by hand")
-    return replace(desk, reported=reported), pd.DataFrame(key, columns=KEY_COLUMNS)
+        # 1. on one side only: left out by the desk, or booked by the desk alone
+        t, day = one_sided, one_sided["trade_date"]
+        fixed = self.fix_after(day)
+        if self.rng.random() < 0.5:
+            self.ledger = self.ledger[self.ledger["trade_id"] != t["trade_id"]]
+            if fixed is not None:
+                self.book(t, booked=fixed)
+            self.note(1, t["trade_id"], t["instrument_id"], day, fixed, "left out by the desk")
+        else:
+            extra = t | {"trade_id": "T902", "quantity": -t["quantity"]}
+            self.book(extra)
+            if fixed is not None:
+                self.cancel(extra, fixed)
+            self.note(1, "T902", t["instrument_id"], day, fixed, "booked by the desk only")
 
+        # 2. booked twice, under a new number or under the same number
+        t, day = doubled, doubled["trade_date"]
+        fixed = self.fix_after(day)
+        copy = t | {"trade_id": "T901" if self.rng.random() < 0.5 else t["trade_id"]}
+        self.book(copy)
+        if fixed is not None:
+            self.cancel(copy, fixed)
+        self.note(2, copy["trade_id"], t["instrument_id"], day, fixed, "booked twice")
 
-def _plant_trade_errors(rng, trades, note):
-    trades = trades.copy()
-    missing, doubled, quantity, price = rng.choice(trades.index, 4, replace=False)
+        # 3. wrong quantity: sign flipped, an extra zero, or one lot too many
+        old = quantity["quantity"]
+        lot = 1_000 if abs(old) >= 1_000 else 1
+        new = int(self.rng.choice([-old, old * 10, old + lot]))
+        self._amend(3, quantity, {"quantity": new}, f"quantity {old} booked as {new}")
+        self.double_day = quantity["trade_date"]  # a second error starts on this day too
 
-    def note_trade(check, row, detail, trade_id=None):
-        t = trades.loc[row]
-        note(check, t["date"], trade_id or t["trade_id"], t["instrument_id"], detail)
+        # 4. wrong price
+        old = price["price"]
+        new = max(round(old * (1 + self.size(0.001, 0.10)), 2), 0.01)
+        new = round(old + 0.01, 2) if new == old else new
+        self._amend(4, price, {"price": new}, f"price {old} booked as {new}")
 
-    # 3. wrong quantity: sign flipped, an extra zero, or one lot too many
-    old = int(trades.at[quantity, "quantity"])
-    lot = 1_000 if abs(old) >= 1_000 else 1
-    new = int(rng.choice([-old, old * 10, old + lot]))
-    trades.at[quantity, "quantity"] = new
-    note_trade(3, quantity, f"quantity {old} booked as {new}")
+    def _amend(self, check, trade, change, detail):
+        """Book the trade wrongly, and later cancel it and book it again correctly."""
+        wrong, fixed = trade | change, self.fix_after(trade["trade_date"])
+        self.ledger = self.ledger[self.ledger["trade_id"] != trade["trade_id"]]
+        self.book(wrong)
+        if fixed is not None:
+            self.cancel(wrong, fixed)
+            self.book(trade, booked=fixed)
+        self.note(
+            check, trade["trade_id"], trade["instrument_id"], trade["trade_date"], fixed, detail
+        )
 
-    # 4. wrong price
-    old = float(trades.at[price, "price"])
-    new = max(round(old * (1 + _size(rng, 0.001, 0.10)), 2), 0.01)
-    if new == old:  # the change was lost in rounding, so make it one cent
-        new = round(old + 0.01, 2)
-    trades.at[price, "price"] = new
-    note_trade(4, price, f"price {old} booked as {new}")
+    def stale_close(self):
+        """5. The price stops updating for 1 to 3 days."""
+        items = sorted(self.closes["item"].unique())
+        self.stale_item, self.wrong_item = self.rng.choice(items, 2, replace=False)
+        mine = self.closes[self.closes["item"] == self.stale_item]["close"]
+        moved = [i for i in range(1, len(DATES)) if mine.iloc[i] != mine.iloc[i - 1]]
+        day = int(self.rng.choice(moved))
+        fixed = self.fix_after(DATES[day], (1, 2, 3))
+        stay = mine.index[day : len(DATES) if fixed is None else DATES.get_loc(fixed)]
+        old, stale = mine.iloc[day], mine.iloc[day - 1]
+        self.closes.loc[stay, "close"] = stale
+        self.note(5, self.stale_item, self.stale_item, DATES[day], fixed,
+                  f"close {old} left at {stale}")  # fmt: skip
 
-    # 2. the same trade booked twice, under a new number or under the same number
-    copy = trades.loc[[doubled]].copy()
-    if rng.random() < 0.5:
-        copy["trade_id"] = "T901"
-    note_trade(2, doubled, "booked twice", copy["trade_id"].item())
+    def wrong_close(self):
+        """6. A wrong price source for 1 to 3 days, starting on the day of the wrong quantity."""
+        mine = self.closes[self.closes["item"] == self.wrong_item]["close"]
+        day, change = DATES.get_loc(self.double_day), 1 + self.size(0.002, 0.10)
+        fixed = self.fix_after(DATES[day], (1, 2, 3))
+        old = mine.iloc[day]
+        for row in mine.index[day : len(DATES) if fixed is None else DATES.get_loc(fixed)]:
+            right = self.closes.at[row, "close"]
+            wrong = to_tick(right * change)
+            if wrong == right:  # the change was lost in rounding, so make it one tick
+                wrong = round(right + tick_size(right), 2)
+            self.closes.at[row, "close"] = wrong
+        self.note(6, self.wrong_item, self.wrong_item, DATES[day], fixed,
+                  f"close {old} entered as {self.closes.at[mine.index[day], 'close']}")  # fmt: skip
 
-    # 1. a trade on one side only: dropped by the desk, or booked by the desk without a control
-    if rng.random() < 0.5:
-        note_trade(1, missing, "left out by the desk")
-        trades = trades.drop(index=missing)
-    else:
-        extra = trades.loc[[missing]].assign(trade_id="T902")
-        extra["quantity"] = -extra["quantity"]
-        note_trade(1, missing, "booked by the desk only", "T902")
-        copy = pd.concat([copy, extra])
-    return pd.concat([trades, copy]).sort_values(["date", "trade_id"], ignore_index=True)
+    def wrong_vol(self):
+        """7. One option's vol is wrong by the same number of points until corrected."""
+        row = self.rng.choice(self.vols.index[self.vols["date"] > DATES[0]])
+        start, name = self.vols.loc[row, ["date", "instrument_id"]]
+        points, fixed = self.size(0.3, 10), self.fix_after(start)
+        wrong = (self.vols["instrument_id"] == name) & (self.vols["date"] >= start)
+        if fixed is not None:
+            wrong &= self.vols["date"] < fixed
+        old = self.vols.at[row, "vol"]
+        self.vols.loc[wrong, "vol"] = (self.vols["vol"] + points / 100).clip(lower=0.02).round(4)
+        self.note(
+            7, name, name, start, fixed, f"vol {old:.4f} entered as {self.vols.at[row, 'vol']:.4f}"
+        )
 
+    def missed_dividend(self):
+        """8. The desk forgets one dividend, and may book it later."""
+        row = self.rng.choice(self.dividends.index)
+        missed = self.dividends.loc[row]
+        fixed = self.fix_after(missed["ex_date"])
+        self.dividends = self.dividends.drop(index=row)
+        if fixed is not None:
+            late = missed.to_frame().T.assign(booked=fixed)
+            self.dividends = pd.concat([self.dividends, late]).astype({"per_share": float})
+        name = missed["instrument_id"]
+        self.note(8, name, name, missed["ex_date"], fixed, "dividend left out")
 
-def _plant_close_errors(rng, closes, note):
-    wide = closes.pivot(index="date", columns="item", values="close")
-    stale_item, wrong_item = rng.choice(wide.columns, 2, replace=False)
+    def expired_option(self):
+        """9. The desk does not settle an option on its expiry date."""
+        lines = self.shared.instruments
+        lines = lines[lines["kind"].isin(OPTION_KINDS) & (lines["expiry"] < DATES[-1])]
+        held = self.start | {}
+        for t in self.ledger.itertuples():
+            if t.booked <= lines["expiry"].min():
+                held[t.instrument_id] = held.get(t.instrument_id, 0) + t.quantity
+        name = self.rng.choice([n for n in lines["instrument_id"] if held.get(n)])
+        start = lines.set_index("instrument_id")["expiry"][name]
+        fixed = self.fix_after(start)
+        self.settle_from = {name: fixed or DATES[-1] + pd.Timedelta(days=1)}
+        self.note(9, name, name, start, fixed, "still in the book")
 
-    # 5. yesterday's close used again on a day the price moved
-    moved = [i for i in range(1, len(wide)) if wide[stale_item].iloc[i - 1 : i + 1].nunique() == 2]
-    day = int(rng.choice(moved))
-    old, stale = wide[stale_item].iloc[day], wide[stale_item].iloc[day - 1]
-    wide.loc[wide.index[day], stale_item] = stale
-    note(5, wide.index[day], stale_item, stale_item, f"close {old} left at {stale}")
-
-    # 6. wrong close
-    day = int(rng.integers(1, len(wide)))
-    old = wide[wrong_item].iloc[day]
-    new = to_tick(old * (1 + _size(rng, 0.002, 0.10)))
-    if new == old:  # the change was lost in rounding, so make it one tick
-        new = round(old + tick_size(old), 2)
-    wide.loc[wide.index[day], wrong_item] = new
-    note(6, wide.index[day], wrong_item, wrong_item, f"close {old} entered as {new}")
-    return wide.stack().rename("close").reset_index()
-
-
-def _expired_positions(control, shared):
-    """Positions as they stood at the expiry close, dated the next business day."""
-    options = shared.instruments[shared.instruments["kind"].isin(OPTION_KINDS)]
-    dates, rows = list(shared.rates["date"]), []
-    for line in options[options["expiry"] < dates[-1]].itertuples():
-        mine = control.positions[control.positions["instrument_id"] == line.instrument_id]
-        last = mine[mine["date"] == line.expiry]
-        if len(last):
-            next_day = dates[dates.index(line.expiry) + 1]
-            rows.append((next_day, line.instrument_id, int(last["quantity"].iloc[0])))
-    return pd.DataFrame(rows, columns=["date", "instrument_id", "quantity"])
+    def unsupported_pnl(self, desk):
+        """10. An amount typed into the reported P&L, which the desk's own data do not support."""
+        row, amount = self.rng.choice(desk.reported.index), round(self.size(3_000, 300_000), 2)
+        name, day = desk.reported.at[row, "instrument_id"], desk.reported.at[row, "date"]
+        desk.reported.at[row, "pnl"] = round(desk.reported.at[row, "pnl"] + amount, 2)
+        self.key.append(
+            (10, name, name, day, None, f"HKD {amount:,.2f} added by hand", abs(amount))
+        )
