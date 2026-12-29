@@ -41,8 +41,12 @@ false alarm every two months.
 - **An error can hide behind an ordinary difference.** A few vol errors a little above 1 point were
   missed because the desk's normal difference pointed the other way.
 - **Check 10 misses small amounts, and amounts on lines with a large P&L that day,** because it also
-  compares the amount with the size of the line's components. Its false alarms are real option P&L
-  that Greeks do not capture, mostly on days with a large move.
-- **Genuine oddities raised no alarm by themselves.** Every month has two identical genuine trades
-  and at least one genuinely unchanged close. Stale-close false alarms come from the desk's last
-  price landing on yesterday's close by chance.
+  compares the amount with the size of the line's components.
+- **Check 10's false alarms are real option P&L that Greeks do not capture.** In clean
+  months, 43 of the 62 were options with 3 calendar days or fewer left at the previous close, though
+  such lines are only about 4% of all option lines. Gamma changes fast there, so an explain that
+  uses the opening Greeks fits badly.
+- **Genuine oddities.** Every month has two identical genuine trades; none was ever flagged. Every
+  month also has a genuinely unchanged close. Of the 65 stale-close alarms in clean months, 3 fell
+  on a day the control close was unchanged; in the other 62 the desk's last price landed on its
+  close of the day before by chance.

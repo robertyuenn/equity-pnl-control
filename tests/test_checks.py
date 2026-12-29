@@ -163,3 +163,20 @@ def test_unknown_instrument_or_date_stops():
     for column, value in {"instrument_id": "NOPE", "date": pd.Timestamp("2026-11-07")}.items():
         with pytest.raises(PnlError):
             run_checks(edit("trades", 3, column, value), CONTROL, SHARED, LIMITS)
+
+
+@pytest.mark.parametrize("seed", [9_102, 9_103, 9_104])
+def test_the_gap_that_no_break_covers_is_only_small_differences_added_up(seed):
+    """With every limit at zero, the breaks must account for the whole daily gap."""
+    shared, control, desk, _ = make_demo(seed, errors=False)
+    zero = dict.fromkeys(LIMITS, 0) | QUIET
+    breaks = run_checks(desk, control, shared, zero)
+    effects = breaks.groupby("date")["pnl_effect"].sum()
+
+    def total(side):
+        return explain_days(side, control, shared).groupby("date")["total"].sum()
+
+    gap = total(desk) - total(control)
+    left = (gap - effects.reindex(gap.index, fill_value=0)).abs()
+    # A price and a vol that differ on the same option have a small joint effect, left out here
+    assert left.max() < 0.03 * gap.abs().max()
