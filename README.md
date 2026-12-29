@@ -2,16 +2,20 @@
 
 Synthetic data, personal learning project, built with AI assistance.
 
-A small tool that goes through a product controller's daily steps on an invented book of shares,
-index futures and European options in HKD:
+A small tool that goes through a product controller's daily steps on an invented book of cash
+shares, index futures and European index options in HKD:
 
 1. calculate the day's P&L, line by line;
 2. explain it: how much came from the price, the vol, time, interest rates, new trades, dividends
    and fees, and how much is left **unexplained**;
-3. compare what the desk reports with an independent control record, using ten checks;
-4. report the result in an Excel workbook with live formulas.
+3. roll it forward: opening positions + opening cash + daily P&L must equal closing positions +
+   closing cash;
+4. compare what the desk reports with an independent control record, using ten checks, and follow
+   each difference (a **break**) until it is corrected;
+5. report the result in an Excel workbook with live formulas.
 
-The daily commentary box in the workbook is left blank on purpose. A person writes it.
+The commentary and the sign-off cells in the workbook are left blank on purpose. A person fills
+them in.
 
 ## Run it
 
@@ -25,7 +29,8 @@ python3 -m venv .venv
 
 This creates the synthetic data in `output/data/` and the workbook `output/daily_pnl_report.xlsx`.
 If LibreOffice is installed, it also recalculates every formula and compares the results with
-Python. Add `--seed 7` (or any number) for a different invented month.
+Python. Add `--seed 7` (or any number) for a different invented month. Running it again **replaces
+the workbook**, so save a copy first if you have written in it.
 
 To check the code and repeat the measurement:
 
@@ -37,17 +42,23 @@ To check the code and repeat the measurement:
 
 ## One example
 
-In the default month (`--seed 2026`), the report for 23 November 2026 shows:
+In the default month (`--seed 2026`), the report for 27 November 2026 shows:
 
 | HKD | Front office | Control | Difference |
 |---|---|---|---|
-| Reported P&L | (56,350) | (30,572) | (25,778) |
-| of which input breaks | | | (27,415) |
-| of which everything else | | | 1,638 |
+| Reported P&L | 846,726 | 511,165 | 335,561 |
+| of which known breaks appearing, moving or closing | | | 352,128 |
+| of which everything else | | | (16,567) |
 
-Three breaks are listed that day. The largest is trade T013: the control record says 10,000 shares
-sold, the desk booked 10,000 bought. "Everything else" is small price and vol differences inside
-the limits. Pick another date in the yellow cell and the whole page follows.
+Four breaks are open. The largest is B008: 22 contracts of the put `HB50-P19600-NOV26` expired on
+20 November and were settled in the control record, but are still in the desk's book. It is five
+business days old, and by now the desk shows HKD 611,600 too much. "Everything else" is small price
+and vol differences inside the limits. Pick another date in the yellow cell and the whole page
+follows.
+
+On 10 November there is no break, yet the desk's roll-forward is out by HKD 5,966. That amount was
+added to the reported P&L by hand, and it is below the limit of check 10. The ten checks miss it;
+the roll-forward line shows it.
 
 ## How the P&L is calculated
 
@@ -57,16 +68,17 @@ Daily P&L = price change on opening positions + new trades (trade price to close
 The explain uses the Greeks at the **previous** close. The components plus unexplained always equal
 the total. Unexplained is shown, never spread over the other lines.
 
-| Greek | Unit |
+| Greek | Unit, for one option before the multiplier of 50 |
 |---|---|
-| Delta | HKD per share, per HKD 1 on the share price |
-| Gamma | change in delta, per HKD 1 on the share price |
-| Vega | HKD per share, per 1 vol point (25% to 26%) |
-| Theta | HKD per share, per calendar day |
-| Rho | HKD per share, per 1 basis point (0.01%) |
+| Delta | index points, per 1 point on the index |
+| Gamma | change in delta, per 1 point on the index |
+| Vega | index points, per 1 vol point (25% to 26%) |
+| Theta | index points, per calendar day |
+| Rho | index points, per 1 basis point (0.01%) |
 
-Options use Black-Scholes with no dividend yield, time in calendar days / 365 and a continuous
-rate. At expiry the value is the payoff.
+Options use Black-Scholes with a continuous dividend yield, time in calendar days / 365 and a
+continuous rate. At expiry the value is the payoff. The futures price is the index grown at the
+rate less the dividend yield, plus a small random basis.
 
 ## The ten checks
 
@@ -74,18 +86,20 @@ Trade on one side only; duplicate trade; wrong quantity or sign; wrong trade pri
 close away from the independent price; vol away from the independent vol; dividend missed or wrong;
 expired option still in the book; unexplained P&L above the threshold.
 
-The checks never see which errors were planted. On 200 months that were not used to choose the
-thresholds, they found 75% to 100% of the planted errors, depending on the check, and they raise
-false alarms too. The full table, including misses, is in
+A difference that lasts for several days stays one break with one ID, and its age in business days
+goes up. The checks never see which errors were planted. On 200 months that were not used to choose
+the thresholds, they found 63% to 100% of the planted errors, depending on the check. Some checks
+also raise many false alarms: only 29% of the breaks raised by check 10 were the planted error.
+The full table, including the HKD size of what was missed, is in
 [docs/detection-results.md](docs/detection-results.md).
 
 ## Files
 
 | File | What it does |
 |---|---|
-| `src/pnl_control/pricing.py` | Option price and Greeks |
+| `src/pnl_control/pricing.py` | Option price, Greeks, futures fair value |
 | `src/pnl_control/pnl.py` | One line's daily P&L and its explanation |
-| `src/pnl_control/book.py` | Tables for each side; the same calculation for the whole book |
+| `src/pnl_control/book.py` | Tables for each side; the whole book; the roll-forward |
 | `src/pnl_control/demo.py`, `plant.py` | Invented data; planted errors and their answer key |
 | `src/pnl_control/checks.py`, `settings.toml` | The ten checks; every threshold with its reason |
 | `src/pnl_control/measure.py` | Counts errors found, missed and false alarms |
@@ -95,13 +109,17 @@ false alarms too. The full table, including misses, is in
 
 ## Limits
 
-- **Funding cost is left out.** So are bid/offer reserves, FX, American and exotic options, and VaR.
-- All data are invented. The results say nothing about a real desk or a real market.
+- **Funding cost is left out.** So are stamp duty, stock borrow, American options, splits and rights
+  issues, settlement timing, flash versus official P&L, and step revaluation. FX, exotic options,
+  bid/offer reserves and VaR are not covered either.
+- All data are invented, and the generator and the checks share one author. The results show that
+  the parts are consistent with each other, not how the tool would do on a real desk.
 - The control records are assumed to be right, and both sides share the same trade numbers. Real
   reconciliations have neither luxury.
-- Each day starts from the control book, as if yesterday's errors were corrected overnight. An
-  error that lasts for days, and its later reversal, is not shown.
-- Nothing checks the interest rate, the fees, or opening positions (other than expired options).
+- Nothing checks the interest rate, the dividend yield or the fees. Both sides use the same rate
+  and the same dividend yield.
+- Option prices and Greeks in the workbook are values from Python. Changing a price or a vol in
+  Excel does not reprice an option.
 - Options settle in cash on the expiry close. Holidays are ignored.
-- Near expiry, Greeks at the previous close explain option P&L badly, so check 10 raises more false
-  alarms there.
+- On days with a large market move, and close to expiry, Greeks at the previous close explain option
+  P&L badly, so check 10 raises more false alarms then.
