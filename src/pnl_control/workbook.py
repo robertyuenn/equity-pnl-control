@@ -82,7 +82,7 @@ def _put(sheet, row, column, value, number_format=None, color=None, bold=False, 
     if number_format:
         cell.number_format = number_format
     if number_format == DATE:
-        cell.alignment = Alignment(horizontal="center", vertical="top")
+        cell.alignment = Alignment(horizontal="center")
     if fill:
         cell.fill = fill
     return cell
@@ -268,8 +268,8 @@ def _breaks_sheet(sheet, breaks):
     _table(sheet, 1, spec, rows)
     formats = {4: UNIT, 5: PRICE, 6: PRICE, 7: PERCENT, 8: PRICE}
     for r, number in enumerate(breaks["check"], TOP + 1):
-        for column in range(2, 13):
-            wrap, middle = column == 10, column in (7, 9, 11)
+        for column in range(1, 13):
+            wrap, middle = column == 10, column in (1, 7, 9, 11)
             sheet.cell(r, column).alignment = Alignment(
                 wrap_text=wrap, vertical="top", horizontal="center" if middle else None
             )
