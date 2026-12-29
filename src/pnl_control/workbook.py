@@ -21,7 +21,9 @@ from pnl_control.errors import PnlError
 from pnl_control.pnl import COMPONENTS, OPTION_KINDS
 from pnl_control.settings import load_settings
 
-MONEY, WHOLE = "#,##0;(#,##0);-", "#,##0;-#,##0;0"
+HALF_CENT = 0.0051  # up to half a cent is rounding; the last digit leaves room for binary noise
+MONEY = f"[>{HALF_CENT}]#,##0;[<-{HALF_CENT}](#,##0);-"  # a dash for zero and for rounding
+WHOLE = "#,##0;-#,##0;0"
 PRICE, UNIT, PERCENT, DATE = "#,##0.00", "#,##0.0000", "0.00%", "yyyy-mm-dd"
 INPUT, FORMULA, LINK = "0000FF", "000000", "006100"  # blue, black, green text
 HEAD, YELLOW = PatternFill("solid", fgColor="1F3864"), PatternFill("solid", fgColor="FFFF99")
@@ -135,20 +137,22 @@ def _positions_sheet(sheet, shared, sides, days):
     _title(sheet, "Positions and trades",
            "Left: positions at each close. Right: every booking on each side. Bought is positive, "
            "sold is negative. Options and futures are counted in contracts.")  # fmt: skip
+    facts = shared.instruments.set_index("instrument_id")
+    multiplier = facts["multiplier"]
     trades = pd.concat([side.trades.assign(side=name) for name, side in sides.items()])
     trades = trades.sort_values(["booked", "trade_id", "side"], kind="stable")
     trade_spec = [
         ("Side", 13, None), ("Trade", 24, None), ("Action", 10, None), ("Trade date", 12, DATE),
         ("Booked", 12, DATE), ("Instrument", 20, None), ("Quantity", 11, WHOLE),
-        ("Price (HKD or points)", 13, UNIT), ("Fee (HKD)", 10, PRICE),
-        ("Quantity x price", 15, "#,##0.00;-#,##0.00"),
+        ("Price (HKD or points)", 13, UNIT), ("Fee (HKD)", 10, PRICE), ("Multiplier", 10, WHOLE),
+        ("Quantity x price x multiplier (HKD)", 17, "#,##0.00;-#,##0.00"),
     ]  # fmt: skip
     rows = [
         [t.side, t.trade_id, t.action, t.trade_date, t.booked, t.instrument_id, t.quantity,
-         t.price, t.fee, f"=U{r}*V{r}"]
+         t.price, t.fee, multiplier[t.instrument_id], f"=U{r}*V{r}*X{r}"]
         for r, t in enumerate(trades.itertuples(), TOP + 1)
     ]  # fmt: skip
-    _table(sheet, 15, trade_spec, rows)  # columns O to X
+    _table(sheet, 15, trade_spec, rows)  # columns O to Y
 
     keys = ["date", "instrument_id"]
     desk, true = (
@@ -156,7 +160,6 @@ def _positions_sheet(sheet, shared, sides, days):
         for name in sides
     )
     both = true.join(desk, how="outer", suffixes=("", "_desk")).fillna(0).reset_index()
-    facts = shared.instruments.set_index("instrument_id")
     spec = [
         ("Date", 12, DATE), ("Instrument", 20, None), ("Kind", 9, None), ("Expiry", 12, DATE),
         ("Previous close, control", 12, WHOLE), ("Booked today, control", 11, WHOLE),
@@ -193,6 +196,7 @@ def _explain_sheet(sheet, days):
         ("Price change on opening position", 14, MONEY),
         ("Position value, previous close", 14, MONEY), ("Position value, today", 14, MONEY),
         ("Cash in or out today", 14, MONEY),
+        ("Reported, but not in own data", 14, MONEY),
     ]  # fmt: skip
     inputs = {
         "reported": ("Reported by the desk", 13, MONEY),
@@ -214,7 +218,7 @@ def _explain_sheet(sheet, days):
         "theta": ("Theta per calendar day", 10, "0.0000"),
         "rho": ("Rho per basis point", 10, "0.00000"),
         "tq": ("Booked quantity", 11, WHOLE),
-        "tc": ("Booked quantity x price", 15, "#,##0.00;-#,##0.00"),
+        "tc": ("Booked quantity x price x multiplier (HKD)", 17, "#,##0.00;-#,##0.00"),
         "entitled": ("Shares earning a dividend", 11, WHOLE),
         "div": ("Dividend per share", 10, PRICE),
     }
@@ -236,7 +240,7 @@ def _explain_sheet(sheet, days):
              d.close_spot, d.open_value, d.close_value,
              d.open_days - d.close_days if option else None, d.open_vol, d.close_vol, d.open_rate,
              d.close_rate, d.unit_delta, d.unit_gamma, d.unit_vega, d.unit_theta, d.unit_rho,
-             "=" + booked("U"), "=" + booked("X"), d.entitled, d.dividend_per_share]
+             "=" + booked("U"), "=" + booked("Y"), d.entitled, d.dividend_per_share]
         )  # fmt: skip
         future = d.kind == "FUTURE"  # settled in cash every day, so its position value is zero
         result_rows.append(
@@ -247,7 +251,7 @@ def _explain_sheet(sheet, days):
              f"{size}*{c['vega']}*({c['vol1']}-{c['vol0']})*100)",
              f"={size}*{c['theta']}*{c['days']}",
              f"={size}*{c['rho']}*({c['r1']}-{c['r0']})*10000",
-             f"={c['mult']}*({c['tq']}*{c['v1']}-{c['tc']})",
+             f"={c['mult']}*{c['tq']}*{c['v1']}-{c['tc']}",
              f"={c['entitled']}*{c['div']}",
              "=-" + booked("W"),
              f"=N{r}-SUM(E{r}:L{r})",
@@ -256,7 +260,8 @@ def _explain_sheet(sheet, days):
              f"={size}*({c['v1']}-{c['v0']})",
              "=0" if future else f"={size}*{c['v0']}",
              "=0" if future else f"={c['qty1']}*{c['mult']}*{c['v1']}",
-             f"=P{r}+J{r}+K{r}+L{r}" if future else f"=K{r}+L{r}-{c['mult']}*{c['tc']}"]
+             f"=P{r}+J{r}+K{r}+L{r}" if future else f"=K{r}+L{r}-{c['tc']}",
+             f"=N{r}-O{r}"]
         )  # fmt: skip
     _table(sheet, 1, results, result_rows)
     _table(sheet, first, list(inputs.values()), input_rows)
@@ -408,8 +413,13 @@ def _notes_sheet(sheet, source):
                          "positions + closing cash. Cash starts at zero on the first day. Futures "
                          "are settled in cash daily, so their position value is zero."),
         ("Breaks", "HKD effect of checks 1 to 9: how far the break moves the desk's total value "
-                   "from the truth at that close. Check 10: that day's unexplained P&L; it stays "
-                   "open until a person signs it off."),
+                   "from the truth at that close. Check 10: that day's unexplained P&L. Check "
+                   "11: the part that does not roll forward. Both stay open until signed off."),
+        ("Checks 10 and 11", "One amount can raise both. Check 10 then says 'see' and the ID of "
+                             "check 11: follow up that one first. It is one amount, not two. "
+                             "Their 'Control' column is what the desk's own data support."),
+        ("Rounding", "The desk rounds its P&L to the cent on each line. Up to half a cent on a "
+                     "line is shown as a dash. 0 or (0) is a real amount below 50 cents."),
         ("Yellow cells", "For a person: the report date, the commentary and the sign-offs."),
         ("Left out", "Stamp duty, stock borrow, funding cost, American options, splits and rights "
                      "issues, settlement timing, flash versus official P&L, step revaluation, "
@@ -466,8 +476,8 @@ def _daily_sheet(sheet, start, date_count):
     heads = ["Front office", "Control", "Difference"]
     _header(sheet, 5, 1, ["1. Result of the day", *heads])
     line(6, "Reported P&L", both("$N"), bold=True)
-    _put(sheet, 7, 1, "   of which known breaks appearing, moving or closing (checks 1 to 9)")
-    change = 'SUMIFS(Breaks!$AA:$AA,Breaks!$T:$T,$B$3,Breaks!$V:$V,"<10")'
+    _put(sheet, 7, 1, "   of which breaks appearing, moving or closing (all but check 10)")
+    change = 'SUMIFS(Breaks!$AA:$AA,Breaks!$T:$T,$B$3,Breaks!$V:$V,"<>10")'
     _put(sheet, 7, 4, f"={change}", MONEY)
     _put(sheet, 8, 1, "   of which everything else")
     _put(sheet, 8, 4, "=D6-D7", MONEY)
@@ -486,9 +496,9 @@ def _daily_sheet(sheet, start, date_count):
     line(25, "New bookings, trade price to close", both("$J"))
     line(26, "Dividends", both("$K"))
     line(27, "Fees", both("$L"))
-    own = [
-        f"{reported}-{total('$O', side)}" for reported, side in zip(both("$N"), sides, strict=True)
-    ]
+    # Half a cent on a line is the desk's rounding. Over many lines it would add up and show here
+    above = [f',{x}$T:$T,"{sign}{HALF_CENT}"' for sign in (">", "<-")]
+    own = ["+".join(total("$T", side, extra=limit) for limit in above) for side in sides]
     line(28, "Reported, but not in own data", own)
     line(29, "Total P&L", ["SUM(B23:B28)", "SUM(C23:C28)"], bold=True)
     rule(29)
@@ -501,13 +511,14 @@ def _daily_sheet(sheet, start, date_count):
     line(35, "Closing positions", both("$R"), difference=False)
     line(36, "Closing cash", both("$S", when='"<="&$B$3'), difference=False)
     left = [f"ROUND({c}32+{c}33+{c}34-{c}35-{c}36,0)" for c in "BC"]
-    line(37, "Difference (must be zero)", left, bold=True, difference=False)
+    line(37, "Difference (must be zero, to the dollar)", left, bold=True, difference=False)
     rule(37, "C")
     red = PatternFill("solid", bgColor="F8CBAD")
     sheet.conditional_formatting.add("B37:C37", CellIsRule("notEqual", ["0"], fill=red))
     _put(sheet, 38, 1, "All P&L totals agree, control rolls forward", color="595959")
     gaps = "+".join(f"ABS({c}6-{c}20)+ABS({c}6-{c}29)" for c in "BC")
-    agree = f'=IF(AND({gaps}<0.01,C37=0),"Yes","NO: CHECK")'
+    rounding = f"{HALF_CENT}*COUNTIFS({x}$A:$A,$B$3)"  # half a cent for every line of the day
+    agree = f'=IF(AND({gaps}<{rounding},C37=0),"Yes","NO: CHECK")'
     _put(sheet, 38, 2, agree).alignment = Alignment(horizontal="right")
 
     first, last = 41, 40 + BREAK_SLOTS
@@ -523,8 +534,9 @@ def _daily_sheet(sheet, start, date_count):
         def fact(column, day=day):
             return f"INDEX(Breaks!${column}:${column},MATCH({day('U')},Breaks!$A:$A,0))"
 
-        def value(column, day=day):  # a vol as a percentage; empty on the day a break closes
-            shown = f'IF({day("V")}=7,TEXT({day(column)},"0.00%"),{day(column)})'
+        def value(column, day=day):  # a vol in %, P&L in whole HKD; empty when a break closes
+            number = f"IF({day('V')}>=10,ROUND({day(column)},0),{day(column)})"
+            shown = f'IF({day("V")}=7,TEXT({day(column)},"0.00%"),{number})'
             return f'IF({day("AC")}="Closed","",{shown})'
 
         formulas = [f'{day("U")}&"  "&{fact("B")}', fact("C"), value("X"), value("Y"),

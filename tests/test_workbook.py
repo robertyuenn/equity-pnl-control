@@ -6,7 +6,7 @@ from openpyxl import load_workbook
 
 from pnl_control.book import explain_days, roll_forward
 from pnl_control.checks import run_checks
-from pnl_control.demo import DATES
+from pnl_control.demo import DATES, report_pnl
 from pnl_control.plant import make_demo
 from pnl_control.settings import thresholds
 from pnl_control.workbook import (
@@ -44,7 +44,7 @@ def recalculated(path, target, day=None):
 def test_sheets_and_live_formulas(made):
     book = load_workbook(made[0])
     assert book.sheetnames == SHEETS
-    for row in book["P&L explain"].iter_rows(min_row=5, min_col=5, max_col=19, values_only=True):
+    for row in book["P&L explain"].iter_rows(min_row=5, min_col=5, max_col=20, values_only=True):
         assert all(str(value).startswith("=") for value in row)
     daily = book["Daily report"]
     assert daily.page_setup.fitToWidth == daily.page_setup.fitToHeight == 1
@@ -93,7 +93,7 @@ def test_recalculated_workbook_agrees_with_python(made, tmp_path, day):
     assert sorted(shown) == sorted(today["break_id"])
     ages = dict(zip(today["break_id"], today["age"], strict=True))
     assert [daily.cell(41 + i, 6).value for i in range(len(shown))] == [ages[b] for b in shown]
-    changes = today.loc[today["check"] < 10, "change"].sum()
+    changes = today.loc[today["check"] != 10, "change"].sum()
     assert daily["D7"].value == pytest.approx(changes, abs=0.001)
 
 
@@ -109,3 +109,31 @@ def test_a_month_without_errors_or_breaks_still_makes_a_workbook(tmp_path):
     daily = recalculated(path, path)["Daily report"]
     assert compare_with_python(path, shared, control, control)["totals_agree"]
     assert daily["D6"].value == 0 and daily["A41"].value in (None, "")
+
+
+@needs_libreoffice
+def test_rounding_is_a_dash_but_a_real_cent_is_not_hidden(tmp_path):
+    """The desk differs only by rounding to the cent, except one line where a cent was added."""
+    shared, control, _, _ = make_demo(9_302, errors=False)
+    desk = report_pnl(control, shared)
+    row = desk.reported.index[desk.reported["date"] == DATES[5]][0]
+    desk.reported.loc[row, "pnl"] += 0.01
+    register, history = run_checks(desk, control, shared)
+    path = tmp_path / "cent.xlsx"
+    write_workbook(path, shared, control, desk, register, history, "test")
+    for day, expected in ((5, 0.01), (6, 0)):
+        daily = recalculated(path, tmp_path / "day.xlsx", day)["Daily report"]
+        assert daily["B28"].value == pytest.approx(expected, abs=0.0051)
+        assert (daily["B28"].value == 0) == (expected == 0)
+        assert daily["B38"].value == "Yes"
+
+
+def test_trade_amounts_are_in_hkd(made):
+    """Contracts count with their multiplier, in the amount and in the formula that uses it."""
+    sheet = load_workbook(made[0])["Positions"]
+    assert sheet["Y4"].value == "Quantity x price x multiplier (HKD)"
+    rows = list(sheet.iter_rows(min_row=5, min_col=15, max_col=25, values_only=True))
+    rows = [row for row in rows if row[0]]
+    assert {row[9] for row in rows if row[5].startswith("HB50")} == {50}
+    assert {row[9] for row in rows if not row[5].startswith("HB50")} == {1}
+    assert all(row[10] == f"=U{i}*V{i}*X{i}" for i, row in enumerate(rows, 5))

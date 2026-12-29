@@ -10,7 +10,7 @@ shares, index futures and European index options in HKD:
    and fees, and how much is left **unexplained**;
 3. roll it forward: opening positions + opening cash + daily P&L must equal closing positions +
    closing cash;
-4. compare what the desk reports with an independent control record, using ten checks, and follow
+4. compare what the desk reports with an independent control record, using eleven checks, and follow
    each difference (a **break**) until it is corrected;
 5. report the result in an Excel workbook with live formulas.
 
@@ -47,18 +47,18 @@ In the default month (`--seed 2026`), the report for 27 November 2026 shows:
 | HKD | Front office | Control | Difference |
 |---|---|---|---|
 | Reported P&L | 846,726 | 511,165 | 335,561 |
-| of which known breaks appearing, moving or closing | | | 352,128 |
+| of which breaks appearing, moving or closing | | | 352,128 |
 | of which everything else | | | (16,567) |
 
-Four breaks are open. The largest is B008: 22 contracts of the put `HB50-P19600-NOV26` expired on
+Six breaks are open. The largest is B010: 22 contracts of the put `HB50-P19600-NOV26` expired on
 20 November and were settled in the control record, but are still in the desk's book. It is five
 business days old, and by now the desk shows HKD 611,600 too much. "Everything else" is small price
 and vol differences inside the limits. Pick another date in the yellow cell and the whole page
 follows.
 
-On 10 November there is no break, yet the desk's roll-forward is out by HKD 5,966. That amount was
-added to the reported P&L by hand, and it is below the limit of check 10. The ten checks miss it;
-the roll-forward line shows it.
+On 10 November the desk's roll-forward is out by HKD 5,966, and the line turns red. That amount was
+added by hand to the reported P&L of the share CORAL, and no booking supports it. Check 11 raises
+it as B004. Check 10 sees the same amount as unexplained P&L, B003, and points to B004 as the cause.
 
 ## How the P&L is calculated
 
@@ -80,17 +80,18 @@ Options use Black-Scholes with a continuous dividend yield, time in calendar day
 continuous rate. At expiry the value is the payoff. The futures price is the index grown at the
 rate less the dividend yield, plus a small random basis.
 
-## The ten checks
+## The eleven checks
 
 Trade on one side only; duplicate trade; wrong quantity or sign; wrong trade price; stale close;
 close away from the independent price; vol away from the independent vol; dividend missed or wrong;
-expired option still in the book; unexplained P&L above the threshold.
+expired option still in the book; unexplained P&L above the threshold; roll-forward difference.
 
 A difference that lasts for several days stays one break with one ID, and its age in business days
 goes up. The checks never see which errors were planted. On 200 months that were not used to choose
-the thresholds, they found 63% to 100% of the planted errors, depending on the check. Some checks
-also raise many false alarms: only 29% of the breaks raised by check 10 were the planted error.
-The full table, including the HKD size of what was missed, is in
+the thresholds, they found 72% to 100% of the planted errors, depending on the check. Some checks
+also raise many false alarms: only 36% of the breaks raised by check 10 were the planted error.
+Check 11 found everything, but that is by design: in this invented data only an amount added by hand
+can break the roll-forward. The full table, including the HKD size of what was missed, is in
 [docs/detection-results.md](docs/detection-results.md).
 
 ## Files
@@ -101,7 +102,7 @@ The full table, including the HKD size of what was missed, is in
 | `src/pnl_control/pnl.py` | One line's daily P&L and its explanation |
 | `src/pnl_control/book.py` | Tables for each side; the whole book; the roll-forward |
 | `src/pnl_control/demo.py`, `plant.py` | Invented data; planted errors and their answer key |
-| `src/pnl_control/checks.py`, `settings.toml` | The ten checks; every threshold with its reason |
+| `src/pnl_control/checks.py`, `settings.toml` | The eleven checks; every threshold with its reason |
 | `src/pnl_control/measure.py` | Counts errors found, missed and false alarms |
 | `src/pnl_control/workbook.py` | The Excel workbook |
 | `tests/` | Reference answers, a second calculation method, and tests for each check |

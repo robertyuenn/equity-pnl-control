@@ -39,12 +39,12 @@ reason = "A vol inside the market's own bid/offer spread cannot be called wrong.
 [unexplained_hkd]
 value = 10000
 unit = "HKD per line per day"
-reason = "Smaller amounts are normal, because Greeks are only an approximation."
+reason = "Options only. Smaller amounts are normal, because Greeks are only an approximation."
 
 [unexplained_share]
 value = 0.20
 unit = "share of gross components"
-reason = "20% of the sizes of all components added up, never of net P&L. Both limits must be passed."
+reason = "Options only. 20% of the sizes of all components added up, never of net P&L. Both must be passed."
 
 [unexplained_hkd_linear]
 value = 100
@@ -53,7 +53,7 @@ reason = "Shares and futures only. They have no gamma or vega, so only cents of 
 
 [roll_forward_hkd]
 value = 1
-unit = "HKD per day"
+unit = "HKD per line and per day"
 reason = "The desk rounds its P&L to the cent on each line, so a few cents a day are normal."
 
 [severity_medium_hkd]
