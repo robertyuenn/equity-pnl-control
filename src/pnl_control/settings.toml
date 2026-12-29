@@ -26,6 +26,11 @@ value = 0.001
 unit = "share of control price"
 reason = "0.1%. Lower than close_share: an unchanged price while the market moved is extra evidence."
 
+[index_close_share]
+value = 0.0005
+unit = "share of control price"
+reason = "0.05%, about 10 points: 3 times the largest ordinary gap seen, and about HKD 12,000 here."
+
 [vol_spreads]
 value = 1.0
 unit = "bid/offer half-spreads"
@@ -40,6 +45,16 @@ reason = "Smaller amounts are normal, because Greeks are only an approximation."
 value = 0.20
 unit = "share of gross components"
 reason = "20% of the sizes of all components added up, never of net P&L. Both limits must be passed."
+
+[unexplained_hkd_linear]
+value = 100
+unit = "HKD per line per day"
+reason = "Shares and futures only. They have no gamma or vega, so only cents of rounding are normal."
+
+[roll_forward_hkd]
+value = 1
+unit = "HKD per day"
+reason = "The desk rounds its P&L to the cent on each line, so a few cents a day are normal."
 
 [severity_medium_hkd]
 value = 10000

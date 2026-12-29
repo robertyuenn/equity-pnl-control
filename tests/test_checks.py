@@ -131,6 +131,18 @@ def test_cancel_and_rebook_closes_a_wrong_quantity():
     assert (found["age"], found["status"]) == (1, "Closed")
 
 
+@pytest.mark.parametrize("item", [INDEX, "HB50-DEC"])
+def test_the_index_and_its_future_have_a_tighter_close_limit(item):
+    row = CONTROL.closes.index[CONTROL.closes["item"] == item][8]
+    right = CONTROL.closes.at[row, "close"]
+    limit = checks.thresholds()["index_close_share"]
+    assert limit < checks.thresholds()["close_share"]
+    for share, checks_found in ((1.1 * limit, [6]), (0.9 * limit, [])):
+        desk = edit("closes", row, "close", right * (1 + share))
+        register, _ = run_checks(desk, CONTROL, SHARED, LIMITS)
+        assert list(register["check"]) == checks_found
+
+
 @pytest.mark.parametrize("item", [INDEX, "HB50-DEC", "ALDER", "FERN"])
 def test_5_and_6_stale_and_wrong_close_are_one_break_each(item):
     closes = CONTROL.closes
@@ -185,27 +197,70 @@ def test_9_expired_option_is_flagged_from_the_expiry_close():
     assert found["severity"] != "Low"
 
 
-def test_10_needs_both_the_floor_and_the_share_of_gross():
-    days = explain_days(CONTROL, SHARED)
-    components = days[list(checks.COMPONENTS)].abs().sum(axis=1)
-    limits = checks.thresholds()
+DAYS = explain_days(CONTROL, SHARED)
+GROSS = DAYS[list(checks.COMPONENTS)].abs().sum(axis=1)
 
-    def alarms(row, amount):
-        reported = days[["date", "instrument_id"]].assign(pnl=days["total"])
+
+def with_amount_added(amounts):
+    """The breaks when the desk adds amounts by hand to its reported P&L, by row of DAYS."""
+    reported = DAYS[["date", "instrument_id"]].assign(pnl=DAYS["total"])
+    for row, amount in amounts.items():
         reported.loc[row, "pnl"] += amount
-        register, _ = run_checks(replace(CONTROL, reported=reported), CONTROL, SHARED)
-        mine = register["item"] == days.at[row, "instrument_id"]
-        return register[mine & (register["first_seen"] == days.at[row, "date"])]
+    register, _ = run_checks(replace(CONTROL, reported=reported), CONTROL, SHARED)
+    return register[register["first_seen"].isin(DAYS.loc[list(amounts), "date"])]
 
-    shares = days["kind"] == "SHARE"  # nothing is unexplained on a share by itself
-    quiet, busy = components[shares].idxmin(), components[shares].idxmax()
-    floor, share = limits["unexplained_hkd"], limits["unexplained_share"]
-    assert share * components[busy] > floor  # so on this line the share is the higher limit
-    assert alarms(quiet, -(floor - 1)).empty
-    assert alarms(busy, share * components[busy] - 1).empty
-    found = alarms(busy, -(share * components[busy] + 1)).iloc[0]
-    assert found["pnl_effect"] == pytest.approx(-(share * components[busy] + 1))
-    assert found["status"] == "Open"  # until a person signs it off
+
+def test_10_on_options_needs_both_the_floor_and_the_share_of_gross():
+    limits = checks.thresholds()
+    options = DAYS[DAYS["kind"].isin(["CALL", "PUT"])]
+    for row in (GROSS[options.index].idxmin(), GROSS[options.index].idxmax()):
+        limit = max(limits["unexplained_hkd"], limits["unexplained_share"] * GROSS[row])
+        natural = DAYS.at[row, "unexplained"]
+        for size, seen in ((limit - 5, False), (limit + 5, True)):
+            found = with_amount_added({row: size - natural})
+            mine = found[(found["check"] == 10) & (found["item"] == DAYS.at[row, "instrument_id"])]
+            assert len(mine) == seen
+            assert not seen or mine["pnl_effect"].item() == pytest.approx(size)
+
+
+@pytest.mark.parametrize("kind", ["SHARE", "FUTURE"])
+def test_10_on_shares_and_futures_has_only_a_small_floor(kind):
+    floor = checks.thresholds()["unexplained_hkd_linear"]
+    row = GROSS[DAYS["kind"] == kind].idxmax()  # a share of gross would hide the amount here
+    name = DAYS.at[row, "instrument_id"]
+    for amount, seen in ((floor - 1, False), (-(floor + 1), True)):
+        found = with_amount_added({row: amount})
+        assert ((found["check"] == 10) & (found["item"] == name)).sum() == seen
+
+
+def test_11_shows_the_amount_and_10_points_to_it():
+    row = GROSS[DAYS["kind"] == "SHARE"].idxmax()
+    found = with_amount_added({row: -5_000.0})
+    found = found[found["item"] == DAYS.at[row, "instrument_id"]].set_index("check")
+    assert list(found.index) == [10, 11]
+    assert found["pnl_effect"].to_list() == pytest.approx([-5_000, -5_000])
+    assert found.at[10, "linked_to"] == found.at[11, "break_id"]
+    assert found.at[11, "break_id"] in found.at[10, "check_name"]
+    assert found.at[11, "linked_to"] == "" and found.at[11, "status"] == "Open"
+
+
+def test_11_two_amounts_that_cancel_do_not_hide_and_cents_are_ignored():
+    first, second = DAYS.index[DAYS["date"] == DATES[7]][:2]
+    found = with_amount_added({first: 40.0, second: -40.0})
+    assert sorted(found.loc[found["check"] == 11, "pnl_effect"].round(6)) == [-40, 40]
+    found = with_amount_added({first: 0.9})
+    assert 11 not in set(found["check"])
+
+
+def test_11_a_position_that_changed_without_a_booking_belongs_to_the_book():
+    rows = CONTROL.positions["instrument_id"].eq("ALDER") & CONTROL.positions["date"].ge(DATES[9])
+    quantity = CONTROL.positions.loc[rows, "quantity"] + 1_000
+    register, _ = run_checks(edit("positions", rows, "quantity", quantity), CONTROL, SHARED, LIMITS)
+    found = register.iloc[0]
+    assert (len(register), found["check"], found["item"]) == (1, 11, "BOOK")
+    close = CONTROL.closes.set_index(["date", "item"])["close"][DATES[9], "ALDER"]
+    assert found["pnl_effect"] == pytest.approx(-1_000 * close)
+    assert found["first_seen"] == DATES[9]
 
 
 @pytest.mark.parametrize("seed", [9_102, 9_103, 9_104])

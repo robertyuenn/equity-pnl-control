@@ -1,10 +1,12 @@
 """Measures how many planted errors the checks find, and how often they raise a false alarm.
 
 Each seed is one synthetic month, used twice:
-- with one error of each of the ten types planted;
+- with one error of each of the ten types planted. The tenth, an amount added to the reported P&L by
+  hand, is what both check 10 and check 11 look for, so it is counted once for each;
 - with no errors, only ordinary small differences: every break raised is a false alarm.
 
-Thresholds were chosen on seeds 10000 to 10099. The reported seeds were not used for that.
+Thresholds were chosen on seeds 10000 to 10099. The reported seeds were not used for that, nor for
+the earlier version, which was reported on 30001 to 30200.
 """
 
 from multiprocessing import Pool
@@ -12,18 +14,19 @@ from multiprocessing import Pool
 import pandas as pd
 
 from pnl_control.book import explain_days
-from pnl_control.checks import CHECKS, run_checks
+from pnl_control.checks import CHECKS, ONE_DAY, run_checks
 from pnl_control.demo import DATES, INDEX
 from pnl_control.plant import make_demo
 from pnl_control.pnl import OPTION_KINDS
 
-REPORTED_SEEDS = range(30_001, 30_201)
+REPORTED_SEEDS = range(40_001, 40_201)
 LARGE_MOVE = 0.025  # an index move of more than 2.5% in a day
 
 
 def measure_seed(seed: int) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Return the planted errors (found or not), all breaks with their kind, and option lines."""
     shared, control, desk, key = make_demo(seed)
+    key = pd.concat([key, key[key["check"] == 10].assign(check=11)], ignore_index=True)
     register, _ = run_checks(desk, control, shared)
     underlying = shared.instruments.set_index("instrument_id")["underlying"].to_dict()
     kinds, found = [], set()
@@ -32,7 +35,7 @@ def measure_seed(seed: int) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
         for error in key.itertuples():
             fixed = DATES[-1] if pd.isna(error.fixed) else error.fixed
             in_time = error.start <= b.first_seen <= fixed
-            on_the_day = error.check != 10 or b.first_seen == error.start
+            on_the_day = error.check not in ONE_DAY or b.first_seen == error.start
             if (b.check, b.item) == (error.check, error.item) and in_time and on_the_day:
                 kind = "right"
                 found.add(error.Index)

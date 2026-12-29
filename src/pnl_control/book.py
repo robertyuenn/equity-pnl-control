@@ -178,17 +178,19 @@ def accounts(records: Records, shared: Shared) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["date", "value", "cash"])
 
 
-def roll_forward(records: Records, shared: Shared) -> pd.DataFrame:
+def roll_forward(records: Records, shared: Shared, days: pd.DataFrame | None = None):
     """Opening value + opening cash + daily P&L - closing value - closing cash, each day (HKD).
 
     The difference must be zero. If not, the P&L and the records do not belong together.
+    days: the result of explain_days, if the caller already has it.
     """
+    days = explain_days(records, shared) if days is None else days
     table = accounts(records, shared)
     opening = table[["value", "cash"]].shift().add_prefix("opening_")
     table = pd.concat(
         [table["date"], opening, table[["value", "cash"]].add_prefix("closing_")], axis=1
     )
-    pnl = explain_days(records, shared).groupby("date")["total"].sum()
+    pnl = days.groupby("date")["total"].sum()
     table.insert(3, "pnl", table["date"].map(pnl).fillna(0.0))
     table = table.iloc[1:].reset_index(drop=True)
     before = table["opening_value"] + table["opening_cash"] + table["pnl"]

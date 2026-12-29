@@ -1,4 +1,4 @@
-"""Ten checks that compare the desk's records with the control records, day by day.
+"""Eleven checks that compare the desk's records with the control records, day by day.
 
 The checks see only the two sides' records. They never see which errors were planted.
 
@@ -6,6 +6,7 @@ A difference that stays for several days is one break that gets older, not a new
 HKD effect of checks 1 to 9 = how far the break moves the desk's total value (positions plus cash)
 from the truth at that close. Positive: the desk shows too much. Negative: too little.
 HKD effect of check 10 = the unexplained part of that one day's reported P&L.
+HKD effect of check 11 = the part of that one day's reported P&L that does not roll forward.
 """
 
 from collections import defaultdict
@@ -13,7 +14,7 @@ from dataclasses import dataclass, replace
 
 import pandas as pd
 
-from pnl_control.book import Marks, Records, Shared, explain_days, lookup
+from pnl_control.book import Marks, Records, Shared, explain_days, lookup, roll_forward
 from pnl_control.pnl import COMPONENTS, OPTION_KINDS, unit_greeks, unit_value
 from pnl_control.settings import thresholds
 
@@ -39,13 +40,16 @@ CHECKS = {
         "Confirm the settlement and remove the position."),
     10: ("Unexplained P&L above threshold", "HKD P&L",
          "Ask the desk what supports the reported figure, and test for large market moves."),
+    11: ("Roll-forward difference", "HKD P&L",
+         "Ask the desk who added this amount to the reported P&L, and why no booking supports it."),
 }  # fmt: skip
 WRONG_POSITION = (1, 2, 3, 9)  # the effect changes with the market every day until corrected
-SEVERITY_ORDER = {"High": 0, "Medium": 1, "Low": 2}
+ONE_DAY = (10, 11)  # about one day's P&L: open until a person signs them off
+BOOK = "BOOK"  # a roll-forward difference that belongs to no single line
 REGISTER_COLUMNS = [
     "break_id", "check", "check_name", "item", "instrument_id", "first_seen", "last_seen",
     "status", "age", "front_office", "control", "unit", "pnl_effect", "largest_effect",
-    "severity", "next_step",
+    "severity", "next_step", "linked_to",
 ]  # fmt: skip
 HISTORY_COLUMNS = [
     "date", "break_id", "check", "age", "front_office", "control", "pnl_effect", "change",
@@ -83,6 +87,7 @@ def run_checks(
         *_check_dividends(desk, control, truth),
         *_check_expired(desk, truth),
         *_check_unexplained(days, limits),
+        *_check_roll_forward(desk, shared, days, limits),
     ]
     return _age(findings, truth.dates, limits)
 
@@ -92,8 +97,8 @@ def _age(findings, dates, limits):
     number = {date: i for i, date in enumerate(dates)}
     by_key = defaultdict(list)
     for f in findings:
-        # P&L of one day can only be explained by a person, so each day of check 10 stands alone
-        by_key[(f.check, f.item, f.date if f.check == 10 else None)].append(f)
+        # P&L of one day can only be explained by a person, so each day of these stands alone
+        by_key[(f.check, f.item, f.date if f.check in ONE_DAY else None)].append(f)
     breaks = []
     for same in by_key.values():
         same.sort(key=lambda f: f.date)
@@ -106,13 +111,25 @@ def _age(findings, dates, limits):
             previous = number[f.date]
     breaks.sort(key=lambda b: (b[0].date, b[0].check, b[0].item))
 
+    # Checks 10 and 11 can meet the same amount. Then check 10 points to check 11 as the cause.
+    cause = {
+        (b[0].item, b[0].date): (f"B{count:03d}", b[0].effect)
+        for count, b in enumerate(breaks, 1) if b[0].check == 11
+    }  # fmt: skip
     register, history = [], []
     for count, seen in enumerate(breaks, 1):
         first, last, break_id = seen[0], seen[-1], f"B{count:03d}"
         name, unit, step = CHECKS[first.check]
         start, end = number[first.date], number[last.date]
         effects = [f.effect for f in seen]
-        if first.check == 10:  # stays open until a person signs it off
+        linked = ""
+        if first.check == 10 and (first.item, first.date) in cause:
+            linked, amount = cause[first.item, first.date]
+            name = f"Unexplained P&L, see {linked}"
+            step = (
+                f"Settle {linked} first: HKD {amount:,.0f} of this amount is the same difference."
+            )
+        if first.check in ONE_DAY:
             effects += [first.effect] * (len(dates) - 1 - end)
             end = len(dates) - 1
         is_open = end == len(dates) - 1
@@ -120,7 +137,8 @@ def _age(findings, dates, limits):
         register.append(
             (break_id, first.check, name, first.item, first.instrument, first.date, dates[end],
              "Open" if is_open else "Closed", end - start, last.front, last.back, unit,
-             last.effect + 0.0, largest + 0.0, _severity(first.check, largest, limits), step)
+             last.effect + 0.0, largest + 0.0, _severity(first.check, largest, limits), step,
+             linked)
         )  # fmt: skip
         before = 0.0
         for age, effect in enumerate(effects if is_open else [*effects, 0.0]):
@@ -277,11 +295,14 @@ def _check_closes(desk, control, truth, limits):
     """Checks 5 and 6. One wrong close is one break: stale (5) or simply away (6).
 
     Stale means the desk's close did not change although the control close did. A break that lasts
-    keeps its first label.
+    keeps its first label. The index and its future have one tighter limit for both checks, because
+    every option depends on the index close.
     """
     front, back = (lookup(side.closes, ["date", "item"], "close") for side in (desk, control))
     for item in sorted({name for _, name in back}):
         label = None  # the check that was open at the previous close
+        lines = [n for n, x in truth.lines.items() if x.underlying == item]
+        index = any(truth.lines[n].kind != "SHARE" for n in lines)  # the index or its future
         for before, date in zip(truth.dates, truth.later, strict=False):
             close, right = front.get((date, item)), back[date, item]
             if close is None:
@@ -290,11 +311,12 @@ def _check_closes(desk, control, truth, limits):
             stale = close == front.get((before, item)) and right != back[before, item]
             check = label or (5 if stale else 6)
             limit = limits["stale_close_share" if check == 5 else "close_share"]
+            if index:
+                limit = limits["index_close_share"]
             if not _exceeds(abs(close - right) / right, limit):
                 label = None
                 continue
             label = check
-            lines = [n for n, x in truth.lines.items() if x.underlying == item]
             effect = sum(truth.effect_of_mark(n, date, spot=close) for n in lines)
             yield Finding(check, date, item, item, close, right, effect)
 
@@ -339,17 +361,38 @@ def _check_expired(desk, truth):
 def _check_unexplained(days, limits):
     """Values shown: the P&L the desk reports, and the P&L its own data and Greeks explain.
 
-    The amount must pass a floor in HKD and a share of the GROSS components. Net P&L is not used:
-    it can be close to zero on a day with large gains and losses.
+    On an option the amount must pass a floor in HKD and a share of the GROSS components. Net P&L
+    is not used: it can be close to zero on a day with large gains and losses. A share or a future
+    has no gamma or vega, so nothing should be left there, and only a small floor applies.
     """
     gross = days[list(COMPONENTS)].abs().sum(axis=1)
     size = days["unexplained"].abs()
     big = (size > limits["unexplained_hkd"]) & (size > limits["unexplained_share"] * gross)
+    big = big.where(days["kind"].isin(OPTION_KINDS), size > limits["unexplained_hkd_linear"])
     for d in days[big].itertuples():
         explained = d.total - d.unexplained
         yield Finding(
             10, d.date, d.instrument_id, d.instrument_id, d.total, explained, d.unexplained
         )
+
+
+def _check_roll_forward(desk, shared, days, limits):
+    """Opening value and cash + reported P&L must equal closing value and cash, on the desk's side.
+
+    First line by line, so that two amounts that cancel out cannot hide. What is left at the level
+    of the book, for example a position that changed without a booking, is one more break.
+    """
+    limit = limits["roll_forward_hkd"]
+    gap = days["total"] - days["revalued"]
+    big = gap.abs() > limit
+    for d, amount in zip(days[big].itertuples(), gap[big], strict=True):
+        name = d.instrument_id
+        yield Finding(11, d.date, name, name, d.total, d.revalued, amount)
+    shown = gap[big].groupby(days["date"]).sum()
+    for r in roll_forward(desk, shared, days).itertuples():
+        rest = r.difference - shown.get(r.date, 0.0)
+        if abs(rest) > limit:
+            yield Finding(11, r.date, BOOK, BOOK, r.pnl, r.pnl - rest, rest)
 
 
 def _exceeds(gap, limit):
