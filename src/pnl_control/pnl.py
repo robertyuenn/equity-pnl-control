@@ -18,8 +18,9 @@ COMPONENTS = ("delta", "gamma", "vega", "theta", "rho", "new_trades", "dividends
 class Mark:
     """What one line needs to be valued at one close.
 
-    spot is the share price (HKD), or the futures price (index points).
-    The other four are for options only: strike (HKD), calendar days left, rate, vol (decimals).
+    spot is the share price (HKD), the futures price or the index level (points).
+    The others are for options only: strike, calendar days left, then rate, vol and dividend yield
+    as decimals.
     """
 
     spot: float
@@ -27,6 +28,7 @@ class Mark:
     days: float | None = None
     rate: float | None = None
     vol: float | None = None
+    dividend_yield: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -42,10 +44,14 @@ class Trade:
             require_number(getattr(self, name), f"Trade {name}")
 
 
+def _option_inputs(mark):
+    return mark.spot, mark.strike, mark.days, mark.rate, mark.vol, mark.dividend_yield
+
+
 def unit_value(kind: str, mark: Mark) -> float:
-    """Value of one unit: HKD per share, or index points for a future."""
+    """Value of one unit: HKD per share, or index points for a future or an index option."""
     if kind in OPTION_KINDS:
-        return price(kind, mark.spot, mark.strike, mark.days, mark.rate, mark.vol)
+        return price(kind, *_option_inputs(mark))
     if kind not in KINDS:
         raise PnlError(f"Unknown instrument kind {kind!r}.")
     return require_number(mark.spot, "Price", positive=True)
@@ -54,7 +60,7 @@ def unit_value(kind: str, mark: Mark) -> float:
 def unit_greeks(kind: str, mark: Mark) -> dict[str, float]:
     """Per-unit Greeks. A share or a future moves one for one with its own price."""
     if kind in OPTION_KINDS:
-        return greeks(kind, mark.spot, mark.strike, mark.days, mark.rate, mark.vol)
+        return greeks(kind, *_option_inputs(mark))
     return {"delta": 1.0, "gamma": 0.0, "vega": 0.0, "theta": 0.0, "rho": 0.0}
 
 

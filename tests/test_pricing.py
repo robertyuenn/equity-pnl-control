@@ -6,30 +6,38 @@ from hypothesis import strategies as st
 from independent_recalc import bumped_greeks, value
 
 from pnl_control.errors import PnlError
-from pnl_control.pricing import greeks, price
+from pnl_control.pricing import future_fair_value, greeks, price
 
 SPOT, STRIKE = st.floats(20, 400), st.floats(0.7, 1.4)
 DAYS, RATE, VOL = st.integers(1, 400), st.floats(0, 0.08), st.floats(0.08, 0.9)
 
 
-@given(SPOT, STRIKE, DAYS, RATE, VOL)
-def test_put_call_parity_and_limits(spot, ratio, days, rate, vol):
+@given(SPOT, STRIKE, DAYS, RATE, VOL, st.floats(0, 0.06))
+def test_put_call_parity_and_limits(spot, ratio, days, rate, vol, dividend_yield):
     strike = spot * ratio
-    call, put = (price(kind, spot, strike, days, rate, vol) for kind in ("CALL", "PUT"))
+    call, put = (price(k, spot, strike, days, rate, vol, dividend_yield) for k in ("CALL", "PUT"))
     strike_today = strike * exp(-rate * days / 365)
-    assert call - put == pytest.approx(spot - strike_today, abs=1e-9 * spot)
-    assert max(spot - strike_today, 0) - 1e-9 <= call <= spot
-    assert max(strike_today - spot, 0) - 1e-9 <= put <= strike_today
+    future = future_fair_value(spot, days, rate, dividend_yield)
+    spot_today = future * exp(-rate * days / 365)  # today's value of getting the index at expiry
+    assert call - put == pytest.approx(spot_today - strike_today, abs=1e-9 * spot)
+    assert max(spot_today - strike_today, 0) - 1e-9 <= call <= spot_today
+    assert max(strike_today - spot_today, 0) - 1e-9 <= put <= strike_today
 
 
 @pytest.mark.parametrize("kind", ["CALL", "PUT"])
 @pytest.mark.parametrize(
-    ("spot", "strike", "days", "rate", "vol"),
-    [(100, 100, 60, 0.035, 0.25), (48, 60, 200, 0.01, 0.5), (300, 260, 7, 0.05, 0.3)],
+    "inputs",
+    [
+        (100, 100, 60, 0.035, 0.25),
+        (48, 60, 200, 0.01, 0.5),
+        (300, 260, 7, 0.05, 0.3),
+        (20_000, 20_400, 45, 0.035, 0.22, 0.03),
+        (18_700, 20_000, 3, 0.03, 0.35, 0.05),
+    ],
 )
-def test_against_a_second_method(kind, spot, strike, days, rate, vol):
-    option = (kind, spot, strike, days, rate, vol)
-    assert price(*option) == pytest.approx(value(*option), abs=1e-8)
+def test_against_a_second_method(kind, inputs):
+    option = (kind, *inputs)
+    assert price(*option) == pytest.approx(value(*option), rel=1e-9, abs=1e-8)
     expected = bumped_greeks(*option)
     for name, result in greeks(*option).items():
         assert result == pytest.approx(expected[name], rel=2e-4, abs=1e-7), name

@@ -10,9 +10,9 @@ Run it directly to print the reference option values: python tests/independent_r
 from math import exp, log, pi, sqrt
 
 
-def value(kind, spot, strike, days, rate, vol, steps=4000):
+def value(kind, spot, strike, days, rate, vol, dividend_yield=0.0, steps=4000):
     t = days / 365
-    drift, width = (rate - vol * vol / 2) * t, vol * sqrt(t)
+    drift, width = (rate - dividend_yield - vol * vol / 2) * t, vol * sqrt(t)
     # start or stop exactly at the strike, so the payoff has no corner inside the range
     corner = (log(strike / spot) - drift) / width
     low, high = (max(corner, -10.0), 10.0) if kind == "CALL" else (-10.0, min(corner, 10.0))
@@ -27,13 +27,13 @@ def value(kind, spot, strike, days, rate, vol, steps=4000):
     return exp(-rate * t) * total * h / 3 / sqrt(2 * pi)
 
 
-def bumped_greeks(kind, s, k, d, r, v):
+def bumped_greeks(kind, s, k, d, r, v, q=0.0):
     def slope(up, down, size):
-        return (value(kind, *up) - value(kind, *down)) / size
+        return (value(kind, *up, q) - value(kind, *down, q)) / size
 
     h = s * 1e-4
-    middle = value(kind, s, k, d, r, v)
-    up, down = value(kind, s + h, k, d, r, v), value(kind, s - h, k, d, r, v)
+    middle = value(kind, s, k, d, r, v, q)
+    up, down = value(kind, s + h, k, d, r, v, q), value(kind, s - h, k, d, r, v, q)
     return {
         "delta": (up - down) / (2 * h),
         "gamma": (up - 2 * middle + down) / h**2,
@@ -49,5 +49,7 @@ if __name__ == "__main__":
         ("PUT", 100, 95, 60, 0.035, 0.28),
         ("CALL", 52.4, 60, 21, 0.04, 0.42),
         ("PUT", 310, 300, 1, 0.035, 0.2),
+        ("CALL", 20_000, 20_400, 45, 0.035, 0.22, 0.03),
+        ("PUT", 20_000, 19_000, 24, 0.035, 0.26, 0.03),
     ]:
         print(option, round(value(*option), 8), bumped_greeks(*option))
