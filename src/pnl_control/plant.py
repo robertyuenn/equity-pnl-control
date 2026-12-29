@@ -192,14 +192,13 @@ class _Planter:
     def missed_dividend(self):
         """8. The desk forgets one dividend, and may book it later."""
         row = self.rng.choice(self.dividends.index)
-        missed = self.dividends.loc[row]
-        fixed = self.fix_after(missed["ex_date"])
+        missed = self.dividends.loc[[row]]
+        name, ex_date = missed["instrument_id"].item(), missed["ex_date"].item()
+        fixed = self.fix_after(ex_date)
         self.dividends = self.dividends.drop(index=row)
         if fixed is not None:
-            late = missed.to_frame().T.assign(booked=fixed)
-            self.dividends = pd.concat([self.dividends, late]).astype({"per_share": float})
-        name = missed["instrument_id"]
-        self.note(8, name, name, missed["ex_date"], fixed, "dividend left out")
+            self.dividends = pd.concat([self.dividends, missed.assign(booked=fixed)])
+        self.note(8, name, name, ex_date, fixed, "dividend left out")
 
     def expired_option(self):
         """9. The desk does not settle an option on its expiry date."""

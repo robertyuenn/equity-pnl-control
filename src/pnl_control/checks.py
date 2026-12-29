@@ -47,7 +47,10 @@ REGISTER_COLUMNS = [
     "status", "age", "front_office", "control", "unit", "pnl_effect", "largest_effect",
     "severity", "next_step",
 ]  # fmt: skip
-HISTORY_COLUMNS = ["date", "break_id", "check", "age", "pnl_effect", "change", "severity", "status"]
+HISTORY_COLUMNS = [
+    "date", "break_id", "check", "age", "front_office", "control", "pnl_effect", "change",
+    "severity", "status",
+]  # fmt: skip
 
 
 @dataclass
@@ -122,8 +125,10 @@ def _age(findings, dates, limits):
         before = 0.0
         for age, effect in enumerate(effects if is_open else [*effects, 0.0]):
             closed = age == len(effects)  # the correction day: the effect goes back to zero
+            day = None if closed else seen[min(age, len(seen) - 1)]
             history.append(
-                (dates[start + age], break_id, first.check, age, effect + 0.0, effect - before,
+                (dates[start + age], break_id, first.check, age, day and day.front,
+                 day and day.back, effect + 0.0, effect - before,
                  "" if closed else _severity(first.check, effect, limits),
                  "Closed" if closed else "Open")
             )  # fmt: skip

@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from pnl_control.book import save  # noqa: E402
+from pnl_control.book import roll_forward, save  # noqa: E402
 from pnl_control.checks import run_checks  # noqa: E402
 from pnl_control.plant import make_demo  # noqa: E402
 from pnl_control.workbook import (  # noqa: E402
@@ -29,10 +29,15 @@ def main():
         save(tables, output / "data" / name)
     key.to_csv(output / "answer_key.csv", index=False)  # the checks never read this
 
-    breaks = run_checks(desk, control, shared)
+    difference = roll_forward(control, shared)["difference"].abs().max()
+    if difference > 0.01:
+        sys.exit(f"The control book does not roll forward: HKD {difference:,.2f}")
+    register, history = run_checks(desk, control, shared)
     path = output / "daily_pnl_report.xlsx"
-    write_workbook(path, shared, control, desk, breaks, f"python run_demo.py --seed {seed}")
-    print(f"{len(breaks)} breaks found. Workbook: {path}")
+    source = f"python run_demo.py --seed {seed}"
+    write_workbook(path, shared, control, desk, register, history, source)
+    print("The control book rolls forward to zero every day.")
+    print(f"{len(register)} breaks found. Workbook: {path}")
 
     office = find_libreoffice()
     if office is None:
