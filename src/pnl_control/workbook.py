@@ -450,9 +450,14 @@ def _daily_sheet(sheet, start, date_count):
         sheet.column_dimensions[column].width = width
     _put(sheet, 3, 1, "Report date (choose from the list)", bold=True)
     _put(sheet, 3, 2, start, DATE, bold=True, fill=YELLOW)
-    choices = DataValidation("list", formula1=f"'Market data'!$N${TOP + 2}:$N${TOP + date_count}")
+    dates = f"'Market data'!$N${TOP + 2}:$N${TOP + date_count}"
+    choices = DataValidation("list", formula1=dates, allow_blank=False, showErrorMessage=True)
+    choices.errorTitle, choices.error = "Not a report date", "Choose a date from the list."
     sheet.add_data_validation(choices)
     choices.add("B3")
+    # A pasted date gets past the list. An empty report must not look like a day without breaks.
+    warning = f'=IF(COUNTIF({dates},$B$3)=0,"NOT A REPORT DATE: choose from the list","")'
+    _put(sheet, 3, 3, warning, bold=True, color="C00000")
     x, sides = "'P&L explain'!", ("Front office", "Control")
 
     def total(column, side, extra="", when="$B$3"):

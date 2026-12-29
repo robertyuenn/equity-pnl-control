@@ -137,3 +137,23 @@ def test_trade_amounts_are_in_hkd(made):
     assert {row[9] for row in rows if row[5].startswith("HB50")} == {50}
     assert {row[9] for row in rows if not row[5].startswith("HB50")} == {1}
     assert all(row[10] == f"=U{i}*V{i}*X{i}" for i, row in enumerate(rows, 5))
+
+
+def test_a_wrong_date_is_refused_by_the_list(made):
+    (rule,) = load_workbook(made[0])["Daily report"].data_validations.dataValidation
+    assert str(rule.sqref) == "B3"
+    assert rule.showErrorMessage and rule.errorStyle in (None, "stop")
+
+
+@needs_libreoffice
+def test_a_pasted_wrong_date_gives_a_warning(made, tmp_path):
+    book = load_workbook(made[0])
+    book["Daily report"]["B3"] = pd.Timestamp("2026-11-15").to_pydatetime()  # a Sunday
+    path = tmp_path / "sunday.xlsx"
+    book.save(path)
+    path.write_bytes(recalculate(path, OFFICE))
+    sheet = load_workbook(path, data_only=True)["Daily report"]
+    assert "NOT A REPORT DATE" in sheet["C3"].value
+    assert sheet["B38"].value == "NO: CHECK"
+    good = recalculated(made[0], tmp_path / "good.xlsx")["Daily report"]
+    assert not good["C3"].value

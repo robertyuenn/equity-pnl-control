@@ -121,6 +121,7 @@ can break the roll-forward. The full table, including the HKD size of what was m
   and the same dividend yield.
 - Option prices and Greeks in the workbook are values from Python. Changing a price or a vol in
   Excel does not reprice an option.
-- Options settle in cash on the expiry close. Holidays are ignored.
+- Options settle in cash on the expiry close. Real Hang Seng Index options settle on an average of
+  the index over the expiry day, so a real desk would see a difference here. Holidays are ignored.
 - On days with a large market move, and close to expiry, Greeks at the previous close explain option
   P&L badly, so check 10 raises more false alarms then.
