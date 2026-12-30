@@ -17,6 +17,8 @@ shares, index futures and European index options in HKD:
 The commentary and the sign-off cells in the workbook are left blank on purpose. A person fills
 them in.
 
+![The one-page daily report for 27 November 2026: P&L of both sides, explain, roll-forward and open breaks](docs/daily-report.png)
+
 ## Run it
 
 Tested with Python 3.14.5 on macOS (Apple silicon).
@@ -125,3 +127,7 @@ can break the roll-forward. The full table, including the HKD size of what was m
   the index over the expiry day, so a real desk would see a difference here. Holidays are ignored.
 - On days with a large market move, and close to expiry, Greeks at the previous close explain option
   P&L badly, so check 10 raises more false alarms then.
+
+## Licence
+
+[MIT](LICENSE). For learning only; not investment advice.
